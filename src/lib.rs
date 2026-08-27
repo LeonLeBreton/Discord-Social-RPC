@@ -14,7 +14,7 @@
 //! let rpc = client.create_new_client("your_oauth2_token").unwrap();
 //!
 //! rpc.set_activity(
-//!     Activity::new()
+//!     &Activity::new()
 //!         .set_state("Playing Rust")
 //!         .set_details("Building a library")
 //!         .set_activity_type(ActivityType::Listening)
@@ -51,6 +51,7 @@ mod client;
 mod discord_social_rpc;
 mod error;
 mod external_assets;
+mod log;
 mod payload;
 mod presence;
 mod status;

@@ -20,10 +20,22 @@ pub struct GatewayState {
 
     pub presence_broadcast: broadcast::Sender<String>,
     pub heartbeat_interval_ms: AtomicU64,
+
+    /// Optional per-client log tag, prefixed onto every log line the gateway
+    /// task emits, so interleaved clients can be distinguished.
+    log_tag: Option<Arc<str>>,
 }
 
 impl GatewayState {
+    /// Convenience constructor without a log tag (kept as public API even if
+    /// not called internally once callers use `new_with_tag`).
+    #[allow(dead_code)]
     pub fn new() -> Arc<Self> {
+        Self::new_with_tag(None)
+    }
+
+    /// Create shared gateway state carrying an optional log tag.
+    pub fn new_with_tag(log_tag: Option<String>) -> Arc<Self> {
         let (presence_tx, _) = broadcast::channel(64);
         let (stop_tx, stop_rx) = watch::channel(false);
         let (status_tx, status_rx) = watch::channel(ActivityStatus::NotStarted);
@@ -40,7 +52,13 @@ impl GatewayState {
             stop_rx,
             presence_broadcast: presence_tx,
             heartbeat_interval_ms: AtomicU64::new(41_250),
+            log_tag: log_tag.map(Arc::from),
         })
+    }
+
+    /// The optional tag applied to this client's logs, if any.
+    pub fn log_tag(&self) -> Option<&str> {
+        self.log_tag.as_deref()
     }
 
     pub fn set_sync(&self, status: ActivityStatus) {

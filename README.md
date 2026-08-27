@@ -119,6 +119,7 @@ let client = DiscordSocialRpc::new("your_app_id")?;
 | `new(app_id)` | Create a new instance with the given Discord Application ID. |
 | `new_custom_cached(app_id, cache_capacity, cache_evict_batch)` | Create a new instance with a custom external assets cache size and eviction batch. |
 | `create_new_client(oauth2_token)` | Validate the token format and create a `DiscordRpcClient`. Does **not** connect yet. |
+| `create_new_client_with_tag(oauth2_token, log_tag)` | Same as above, but prefixes every log line this client emits (gateway task, external-assets resolution, `set_activity`, …) with `[<tag>] ` so interleaved clients can be told apart in a shared log stream. `log_tag` is an opaque string — pass `None` for untagged, identical-to-default behavior. |
 
 ### `DiscordSocialRpcAdmin`
 

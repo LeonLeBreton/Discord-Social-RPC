@@ -9,6 +9,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use futures_util::stream::{SplitSink, SplitStream, StreamExt};
 use futures_util::SinkExt;
 use log::{debug, info, warn};
+use crate::log::tagged;
 
 use super::state::GatewayState;
 use super::events::{Event, handle_event};
@@ -34,11 +35,15 @@ pub async fn run_gateway(state: Arc<GatewayState>, app_id: String, token: String
     let mut attempts = 0u32;
 
     loop {
+        let tag = state.log_tag();
         if state.is_stopped() {
-            info!("gateway: stop requested");
+            info!("{}", tagged(tag, "gateway: stop requested"));
             break;
         }
-        info!("gateway: connecting (attempt {})", attempts + 1);
+        info!(
+            "{}",
+            tagged(tag, &format!("gateway: connecting (attempt {})", attempts + 1))
+        );
 
         match run_session(&state, &app_id, &token).await {
             SessionResult::Reconnect => {
@@ -69,7 +74,13 @@ async fn run_session(
     let (ws, _) = match connect_async(&url).await {
         Ok(r) => r,
         Err(e) => {
-            warn!("gateway: connection to {url} failed: {e}");
+            warn!(
+                "{}",
+                tagged(
+                    state.log_tag(),
+                    &format!("gateway: connection to {url} failed: {e}")
+                )
+            );
             state.set_async(ActivityStatus::NetworkError);
             return SessionResult::Reconnect;
         }
@@ -109,7 +120,7 @@ async fn run_session(
                 }
             }
             r = presence_rx.recv() => {
-                if let Err(r) = handle_presence(r, &mut write).await {
+                if let Err(r) = handle_presence(r, &mut write, state).await {
                     return r;
                 }
             }
@@ -137,11 +148,20 @@ async fn wait_for_hello(
                 state
                     .heartbeat_interval_ms
                     .store(hb_interval, Ordering::SeqCst);
-                debug!("gateway: HELLO received, heartbeat={hb_interval}ms");
+                debug!(
+                    "{}",
+                    tagged(
+                        state.log_tag(),
+                        &format!("gateway: HELLO received, heartbeat={hb_interval}ms")
+                    )
+                );
                 Ok(hb_interval)
             }
             Err(e) => {
-                warn!("gateway: bad HELLO frame: {e}");
+                warn!(
+                    "{}",
+                    tagged(state.log_tag(), &format!("gateway: bad HELLO frame: {e}"))
+                );
                 Err(SessionResult::Reconnect)
             }
         },
@@ -149,15 +169,24 @@ async fn wait_for_hello(
             Err(handle_close_frame(frame, true, state).await)
         }
         Some(Ok(_)) => {
-            warn!("gateway: unexpected message before HELLO");
+            warn!(
+                "{}",
+                tagged(state.log_tag(), "gateway: unexpected message before HELLO")
+            );
             Err(SessionResult::Reconnect)
         }
         Some(Err(e)) => {
-            warn!("gateway: error before HELLO: {e}");
+            warn!(
+                "{}",
+                tagged(state.log_tag(), &format!("gateway: error before HELLO: {e}"))
+            );
             Err(SessionResult::Reconnect)
         }
         None => {
-            warn!("gateway: stream ended before HELLO");
+            warn!(
+                "{}",
+                tagged(state.log_tag(), "gateway: stream ended before HELLO")
+            );
             Err(SessionResult::Reconnect)
         }
     }
@@ -180,13 +209,19 @@ async fn send_identify_or_resume(
         if write.send(Message::Text(frame.to_string().into())).await.is_err() {
             return Err(SessionResult::Reconnect);
         }
-        info!("gateway: RESUME sent (sid={})", &sid[..sid.len().min(8)]);
+        info!(
+            "{}",
+            tagged(
+                state.log_tag(),
+                &format!("gateway: RESUME sent (sid={})", &sid[..sid.len().min(8)])
+            )
+        );
     } else {
         let frame = build_identify_frame(app_id, token);
         if write.send(Message::Text(frame.to_string().into())).await.is_err() {
             return Err(SessionResult::Reconnect);
         }
-        info!("gateway: IDENTIFY sent");
+        info!("{}", tagged(state.log_tag(), "gateway: IDENTIFY sent"));
     }
     Ok(())
 }
@@ -206,7 +241,13 @@ async fn send_heartbeat(
         return Err(SessionResult::Reconnect);
     }
     if *missed_acks >= 3 {
-        warn!("gateway: {missed_acks} missed heartbeats, reconnecting");
+        warn!(
+            "{}",
+            tagged(
+                state.log_tag(),
+                &format!("gateway: {missed_acks} missed heartbeats, reconnecting")
+            )
+        );
         return Err(SessionResult::Reconnect);
     }
     *missed_acks += 1;
@@ -221,7 +262,10 @@ async fn handle_ws_message(
     missed_acks: &mut u32,
 ) -> Result<(), SessionResult> {
     let Some(Ok(msg)) = msg else {
-        warn!("gateway: ws stream ended or errored");
+        warn!(
+            "{}",
+            tagged(state.log_tag(), "gateway: ws stream ended or errored")
+        );
         return Err(SessionResult::Reconnect);
     };
 
@@ -270,7 +314,13 @@ async fn handle_close_frame(
     };
 
     let code: u16 = f.code.into();
-    warn!("gateway: close code={code} reason={}", f.reason);
+    warn!(
+        "{}",
+        tagged(
+            state.log_tag(),
+            &format!("gateway: close code={code} reason={}", f.reason)
+        )
+    );
 
     match code {
         4004 => {
@@ -291,6 +341,7 @@ async fn handle_close_frame(
 async fn handle_presence(
     r: Result<String, tokio::sync::broadcast::error::RecvError>,
     write: &mut WsWriter,
+    state: &Arc<GatewayState>,
 ) -> Result<(), SessionResult> {
     match r {
         Ok(p) => {
@@ -301,7 +352,13 @@ async fn handle_presence(
             }
         }
         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-            warn!("gateway: presence channel lagged by {n}");
+            warn!(
+                "{}",
+                tagged(
+                    state.log_tag(),
+                    &format!("gateway: presence channel lagged by {n}")
+                )
+            );
             Ok(())
         }
         Err(tokio::sync::broadcast::error::RecvError::Closed) => {
@@ -317,15 +374,27 @@ async fn should_reconnect(attempts: &mut u32, state: &Arc<GatewayState>) -> bool
         return false;
     }
     if *attempts >= MAX_RECONNECT_ATTEMPTS {
-        warn!("gateway: max reconnect attempts ({MAX_RECONNECT_ATTEMPTS}) reached");
+        warn!(
+            "{}",
+            tagged(
+                state.log_tag(),
+                &format!("gateway: max reconnect attempts ({MAX_RECONNECT_ATTEMPTS}) reached")
+            )
+        );
         state.set_async(ActivityStatus::NetworkError);
         return false;
     }
     *attempts += 1;
     let delay = reconnect_delay(*attempts);
     info!(
-        "gateway: reconnecting in {delay}ms (attempt {}/MAX_RECONNECT_ATTEMPTS)",
-        *attempts
+        "{}",
+        tagged(
+            state.log_tag(),
+            &format!(
+                "gateway: reconnecting in {delay}ms (attempt {}/MAX_RECONNECT_ATTEMPTS)",
+                *attempts
+            )
+        )
     );
     tokio::time::sleep(Duration::from_millis(delay)).await;
     true

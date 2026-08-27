@@ -37,7 +37,32 @@ impl ExternalAssetsResolver {
         }
     }
 
+    /// Untagged resolution, kept as public API convenience (callers that want
+    /// tagged logs use [`Self::resolve_with_tag`]).
+    #[allow(dead_code)]
     pub fn resolve(&self, image_url: &str, app_id: &str, token: &str) -> Option<String> {
+        self.resolve_inner(image_url, app_id, token, None)
+    }
+
+    /// Like [`Self::resolve`], but tags any emitted log line with `log_tag`
+    /// (e.g. a per-client identifier) so interleaved clients can be told apart.
+    pub fn resolve_with_tag(
+        &self,
+        image_url: &str,
+        app_id: &str,
+        token: &str,
+        log_tag: Option<&str>,
+    ) -> Option<String> {
+        self.resolve_inner(image_url, app_id, token, log_tag)
+    }
+
+    fn resolve_inner(
+        &self,
+        image_url: &str,
+        app_id: &str,
+        token: &str,
+        log_tag: Option<&str>,
+    ) -> Option<String> {
         if image_url.is_empty() {
             return None;
         }
@@ -50,7 +75,8 @@ impl ExternalAssetsResolver {
             return Some(resolved);
         }
 
-        let external_asset_path = Self::fetch_external_asset_path(image_url, app_id, token)?;
+        let external_asset_path =
+            Self::fetch_external_asset_path(image_url, app_id, token, log_tag)?;
         let result = format!("mp:{external_asset_path}");
         self.update_cache(image_url, &result);
         Some(result)
@@ -76,6 +102,7 @@ impl ExternalAssetsResolver {
         image_url: &str,
         app_id: &str,
         token: &str,
+        log_tag: Option<&str>,
     ) -> Option<String> {
         let url = EXTERNAL_ASSETS_URL.replace("{}", app_id);
         let client = reqwest::blocking::Client::new();
@@ -88,7 +115,10 @@ impl ExternalAssetsResolver {
             .json(&body)
             .send()
             .map_err(|e| {
-                warn!("external-assets: request failed: {e}");
+                warn!(
+                    "{}",
+                    crate::log::tagged(log_tag, &format!("external-assets: request failed: {e}"))
+                );
             })
             .ok()?;
 
@@ -97,7 +127,13 @@ impl ExternalAssetsResolver {
 
         if !status.is_success() || response_text.is_empty() {
             warn!(
-                "external-assets: HTTP {status} for {image_url} with response: {response_text}"
+                "{}",
+                crate::log::tagged(
+                    log_tag,
+                    &format!(
+                        "external-assets: HTTP {status} for {image_url} with response: {response_text}"
+                    )
+                )
             );
             return None;
         }

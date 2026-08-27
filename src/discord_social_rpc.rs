@@ -62,6 +62,25 @@ impl DiscordSocialRpc {
     ///
     /// Returns an error if the token is empty, contains whitespace, or is too short.
     pub fn create_new_client(&self, oauth2_token: &str) -> Result<DiscordRpcClient, Error> {
+        self.create_new_client_with_tag(oauth2_token, None)
+    }
+
+    /// Create a new RPC client, tagging every log line this client (and its
+    /// gateway task / external-assets resolution) emits with `log_tag`.
+    ///
+    /// This is purely cosmetic for observability: the tag is an opaque string
+    /// (e.g. a session id or short user id) prefixed as `[<tag>] ` to help tell
+    /// interleaved clients apart in a shared log stream. When `None`, behavior
+    /// and output are identical to [`Self::create_new_client`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the token is empty, contains whitespace, or is too short.
+    pub fn create_new_client_with_tag(
+        &self,
+        oauth2_token: &str,
+        log_tag: Option<String>,
+    ) -> Result<DiscordRpcClient, Error> {
         let token = oauth2_token.trim().to_string();
 
         if token.is_empty() || token.contains(' ') {
@@ -77,11 +96,14 @@ impl DiscordSocialRpc {
         }
 
         info!(
-            "DiscordSocialRpc: created client for app_id={}",
-            self.app_id
+            "{}",
+            crate::log::tagged(
+                log_tag.as_deref(),
+                &format!("DiscordSocialRpc: created client for app_id={}", self.app_id)
+            )
         );
 
-        let state = GatewayState::new();
+        let state = GatewayState::new_with_tag(log_tag);
 
         Ok(DiscordRpcClient::new(
             self.app_id.clone(),

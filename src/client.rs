@@ -7,6 +7,7 @@ use crate::activity::Activity;
 use crate::error::Error;
 use crate::external_assets::ExternalAssetsResolver;
 use crate::gateway::{run_gateway, GatewayState};
+use crate::log::tagged;
 use crate::payload::build_presence_update;
 use crate::presence::PresenceStatus;
 use crate::status::ActivityStatus;
@@ -44,6 +45,11 @@ impl DiscordRpcClient {
         }
     }
 
+    /// The optional tag prefixed onto this client's log lines (may be empty).
+    fn log_tag(&self) -> Option<&str> {
+        self.state.log_tag()
+    }
+
     /// Build and send a presence update for a resolved activity (no re-resolution).
     fn send_activity_inner(&self, activity: &Activity) {
         let presence_json = build_presence_update(PresenceStatus::Online, std::slice::from_ref(activity));
@@ -64,7 +70,8 @@ impl DiscordRpcClient {
     /// Clear the current activity by sending an empty presence update.
     /// The client stays connected but nothing is displayed on Discord.
     fn clear_activity(&self) {
-        debug!("client: clearing activity (sending empty presence)");
+        let tag = self.log_tag();
+        debug!("{}", tagged(tag, "client: clearing activity (sending empty presence)"));
         {
             let mut current = self.current_activity.lock().unwrap();
             *current = None;
@@ -78,16 +85,20 @@ impl DiscordRpcClient {
 
     /// Store the activity and optionally send it if the gateway is ready.
     fn store_and_send_activity(&self, activity: &Activity) {
+        let tag = self.log_tag();
         {
             let mut current = self.current_activity.lock().unwrap();
             *current = Some(activity.clone());
         }
 
         if self.state.ready.load(Ordering::SeqCst) {
-            debug!("client: sending presence update via set_activity");
+            debug!(
+                "{}",
+                tagged(tag, "client: sending presence update via set_activity")
+            );
             self.send_activity_inner(activity);
         } else {
-            debug!("client: activity stored (not yet connected)");
+            debug!("{}", tagged(tag, "client: activity stored (not yet connected)"));
         }
     }
 
@@ -117,14 +128,26 @@ impl DiscordRpcClient {
         let token = self.token.lock().unwrap().clone();
 
         // Resolve external images now, so we don't need to re-resolve later
+        let tag = self.log_tag();
         let resolved_activity = resolve_activity_images(
             activity,
             &self.app_id,
             &token,
             &self.asset_resolver,
+            tag,
         );
 
-        debug!("Resolved large image : Large : {:?} Small : {:?}", resolved_activity.assets().large_image(), resolved_activity.assets().small_image());
+        debug!(
+            "{}",
+            tagged(
+                tag,
+                &format!(
+                    "Resolved large image : Large : {:?} Small : {:?}",
+                    resolved_activity.assets().large_image(),
+                    resolved_activity.assets().small_image()
+                )
+            )
+        );
         self.store_and_send_activity(&resolved_activity);
         Ok(())
     }
@@ -200,7 +223,7 @@ impl DiscordRpcClient {
             }
         })?;
 
-        info!("client: activity started successfully");
+        info!("{}", tagged(self.log_tag(), "client: activity started successfully"));
         Ok(())
     }
 
@@ -226,7 +249,7 @@ impl DiscordRpcClient {
     pub fn set_token(&self, new_token: &str) {
         let mut token = self.token.lock().unwrap();
         *token = new_token.to_string();
-        info!("client: token updated");
+        info!("{}", tagged(self.log_tag(), "client: token updated"));
     }
 
     /// Stop displaying the activity and disconnect from Discord Gateway.
@@ -242,7 +265,8 @@ impl DiscordRpcClient {
     ///
     /// Panics if the internal mutex is poisoned.
     pub fn stop_activity(&self) -> Result<(), Error> {
-        info!("client: stopping activity");
+        let tag = self.log_tag();
+        info!("{}", tagged(tag, "client: stopping activity"));
 
         // Send empty presence to clear activity
         let clear_presence = build_presence_update(PresenceStatus::Online, &[]);
@@ -267,7 +291,7 @@ impl DiscordRpcClient {
             *current = None;
         }
 
-        info!("client: activity stopped");
+        info!("{}", tagged(tag, "client: activity stopped"));
         Ok(())
     }
 }
@@ -279,12 +303,13 @@ fn resolve_single_image(
     resolver: &ExternalAssetsResolver,
     app_id: &str,
     token: &str,
+    log_tag: Option<&str>,
 ) {
     if !*external {
         return;
     }
     if let Some(url) = image {
-        if let Some(resolved_url) = resolver.resolve(url, app_id, token) {
+        if let Some(resolved_url) = resolver.resolve_with_tag(url, app_id, token, log_tag) {
             *image = Some(resolved_url);
         }
     }
@@ -297,6 +322,7 @@ fn resolve_activity_images(
     app_id: &str,
     token: &str,
     resolver: &ExternalAssetsResolver,
+    log_tag: Option<&str>,
 ) -> Activity {
     let mut resolved_activity = activity.clone();
 
@@ -307,6 +333,7 @@ fn resolve_activity_images(
             resolver,
             app_id,
             token,
+            log_tag,
         );
         resolve_single_image(
             &mut assets.small_image,
@@ -314,6 +341,7 @@ fn resolve_activity_images(
             resolver,
             app_id,
             token,
+            log_tag,
         );
     }
 
