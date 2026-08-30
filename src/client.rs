@@ -52,8 +52,18 @@ impl DiscordRpcClient {
 
     /// Build and send a presence update for a resolved activity (no re-resolution).
     fn send_activity_inner(&self, activity: &Activity) {
-        let presence_json = build_presence_update(PresenceStatus::Online, std::slice::from_ref(activity));
-        self.state.send_presence(presence_json.to_string());
+        let presence_json =
+            build_presence_update(PresenceStatus::Online, std::slice::from_ref(activity));
+        let payload = presence_json.to_string();
+
+        // Remember when this activity content first went out on the gateway,
+        // so a re-push after a reconnect can restore a continuous elapsed
+        // time. Re-sending the exact same payload keeps the original stamp.
+        if self.state.clone_last_presence().as_deref() != Some(payload.as_str()) {
+            self.state.set_activity_started_at(Some(now_ms()));
+        }
+
+        self.state.send_presence(payload);
     }
 
     /// Check if an activity is "empty" (no meaningful content).
@@ -76,6 +86,9 @@ impl DiscordRpcClient {
             let mut current = self.current_activity.lock().unwrap();
             *current = None;
         }
+
+        // No displayed activity anymore: drop the elapsed-time anchor.
+        self.state.set_activity_started_at(None);
 
         if self.state.ready.load(Ordering::SeqCst) {
             let clear_presence = build_presence_update(PresenceStatus::Online, &[]);
@@ -284,6 +297,7 @@ impl DiscordRpcClient {
         // Reset state
         self.state.ready.store(false, Ordering::SeqCst);
         self.state.set_sync(ActivityStatus::Stopped);
+        self.state.set_activity_started_at(None);
 
         // Clear activity
         {
@@ -294,6 +308,14 @@ impl DiscordRpcClient {
         info!("{}", tagged(tag, "client: activity stopped"));
         Ok(())
     }
+}
+
+/// Current Unix time in milliseconds (used to stamp activity starts).
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 /// Resolve a single image field if it represents an external URL.

@@ -145,3 +145,33 @@ fn activity_to_payload(activity: &Activity) -> ActivityPayload {
         }),
     }
 }
+
+/// Inject a `timestamps.start` (Unix ms) into a presence payload (op 3) so a
+/// re-pushed activity keeps its original elapsed time after a reconnect,
+/// instead of restarting Discord's own timer from zero.
+///
+/// Returns `None` when the payload must be sent verbatim instead: it could
+/// not be parsed, carries no activity, or already has a start timestamp (the
+/// application-provided value always wins).
+pub(crate) fn inject_presence_start(payload: &str, start_ms: i64) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let activity = value
+        .get_mut("d")?
+        .get_mut("activities")?
+        .as_array_mut()?
+        .first_mut()?;
+
+    if activity
+        .get("timestamps")
+        .and_then(|t| t.get("start"))
+        .is_some()
+    {
+        return None;
+    }
+
+    let obj = activity.as_object_mut()?;
+    obj.entry("timestamps")
+        .or_insert_with(|| serde_json::json!({}))
+        ["start"] = serde_json::json!(start_ms);
+    Some(value.to_string())
+}

@@ -13,7 +13,9 @@ use crate::log::tagged;
 
 use super::state::GatewayState;
 use super::events::{Event, handle_event};
-use crate::payload::{build_identify_frame, build_heartbeat_frame, build_resume_frame};
+use crate::payload::{
+    build_identify_frame, build_heartbeat_frame, build_resume_frame, inject_presence_start,
+};
 use crate::status::ActivityStatus;
 
 const GATEWAY_URL: &str = "wss://gateway.discord.gg/?v=10&encoding=json";
@@ -47,6 +49,13 @@ pub async fn run_gateway(state: Arc<GatewayState>, app_id: String, token: String
 
         match run_session(&state, &app_id, &token).await {
             SessionResult::Reconnect => {
+                // A session that reached READY/RESUMED proves connectivity was
+                // fine: reset the counter so it only tracks *consecutive*
+                // failures, not failures accumulated over the client's
+                // lifetime (Discord itself closes sessions routinely).
+                if state.take_session_established() {
+                    attempts = 0;
+                }
                 if !should_reconnect(&mut attempts, &state).await {
                     break;
                 }
@@ -238,6 +247,10 @@ async fn send_heartbeat(
         .await
         .is_err()
     {
+        warn!(
+            "{}",
+            tagged(state.log_tag(), "gateway: heartbeat send failed, reconnecting")
+        );
         return Err(SessionResult::Reconnect);
     }
     if *missed_acks >= 3 {
@@ -272,14 +285,53 @@ async fn handle_ws_message(
     match msg {
         Message::Text(t) => match handle_event(&t, state).await {
             Event::Continue => {}
-            Event::Ready | Event::Resumed => {
+            Event::Ready => {
                 state.ready.store(true, Ordering::SeqCst);
                 state.set_async(ActivityStatus::Ok);
+                state.mark_session_established();
+                // A fresh IDENTIFY starts a brand-new Discord session that has
+                // no presence until we send one. Re-send the last known
+                // presence so a mid-run reconnect (close 1000, op 9,
+                // failed RESUME, ...) restores the activity seamlessly. If the
+                // activity content has no `timestamps.start` yet, inject the
+                // remembered original start time so Discord's elapsed-time
+                // display keeps counting from the session start instead of
+                // restarting from zero.
+                if let Some(payload) = state.clone_last_presence() {
+                    let payload = match state.activity_started_at() {
+                        // Start being None = last "presence" was a clear:
+                        // send verbatim (an empty activity list must not get
+                        // a timestamp injected into nothing).
+                        Some(start) => inject_presence_start(&payload, start).unwrap_or(payload),
+                        None => payload,
+                    };
+                    if write.send(Message::Text(payload.into())).await.is_err() {
+                        return Err(SessionResult::Reconnect);
+                    }
+                    info!(
+                        "{}",
+                        tagged(state.log_tag(), "gateway: presence re-sent after reconnect")
+                    );
+                }
+            }
+            Event::Resumed => {
+                // Discord replays the session state on RESUME: the presence is
+                // preserved server-side, no need to re-send it.
+                state.ready.store(true, Ordering::SeqCst);
+                state.set_async(ActivityStatus::Ok);
+                state.mark_session_established();
             }
             Event::HeartbeatAck => {
                 *missed_acks = 0;
             }
             Event::InvalidSession(resumable) => {
+                warn!(
+                    "{}",
+                    tagged(
+                        state.log_tag(),
+                        &format!("gateway: invalid session (op 9, resumable={resumable})")
+                    )
+                );
                 if !resumable {
                     *state.session_id.lock().await = None;
                     state.ready.store(false, Ordering::SeqCst);
@@ -287,6 +339,10 @@ async fn handle_ws_message(
                 return Err(SessionResult::Reconnect);
             }
             Event::Reconnect => {
+                info!(
+                    "{}",
+                    tagged(state.log_tag(), "gateway: Discord requested reconnect (op 7)")
+                );
                 return Err(SessionResult::Reconnect);
             }
         },
@@ -323,16 +379,28 @@ async fn handle_close_frame(
     );
 
     match code {
+        // Authentication definitively failed: the token is invalid or revoked.
+        // Retrying can never succeed.
         4004 => {
             state.set_async(ActivityStatus::TokenInvalid);
             SessionResult::Fatal
         }
+        // Session is no longer valid (only meaningful mid-session).
         4009 if !before_hello => {
-            // Session invalidity — only relevant during an active session
             *state.session_id.lock().await = None;
             state.ready.store(false, Ordering::SeqCst);
             SessionResult::Reconnect
         }
+        // 1000 (normal closure) / 1001 (going away): routine Discord-side
+        // churn (deployments, load balancing). The session is destroyed, so
+        // RESUME will fail; reconnect with a fresh IDENTIFY.
+        // ----
+        // 4003 : Discord rejected the authentication state of the connection.
+        // Its exact trigger is unclear in practice (observed in production
+        // without any token rotation or expiry), and it reliably self-heals
+        // after one or two occurrences
+        // ---
+        // Other: Unknown / unhandled close codes. Reconnect and hope for the best.
         _ => SessionResult::Reconnect,
     }
 }
@@ -346,6 +414,10 @@ async fn handle_presence(
     match r {
         Ok(p) => {
             if write.send(Message::Text(p.into())).await.is_err() {
+                warn!(
+                    "{}",
+                    tagged(state.log_tag(), "gateway: presence send failed, reconnecting")
+                );
                 Err(SessionResult::Reconnect)
             } else {
                 Ok(())

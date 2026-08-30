@@ -1,24 +1,72 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
-use tokio::sync::{broadcast, watch, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use tokio::sync::{broadcast, watch, Mutex as AsyncMutex};
 
 use crate::status::ActivityStatus;
 
 /// Shared state between the gateway task and `DiscordRpcClient`.
 pub struct GatewayState {
+    /// Sender of the connection-status channel: every state transition
+    /// (`Ok`, `Disconnected`, `NetworkError`, `TokenInvalid`, `Stopped`, ...)
+    /// is broadcast through it.
     pub status_tx: watch::Sender<ActivityStatus>,
+    /// Receiver side of the same channel: `DiscordRpcClient::activity_status()`
+    /// reads the current status here, and `start_activity()` awaits the first
+    /// `Ok` (or an error) on it.
     pub status_rx: watch::Receiver<ActivityStatus>,
 
-    pub session_id: Mutex<Option<String>>,
+    /// Gateway session id received with the last READY, used to build RESUME
+    /// frames. `None` until the first READY, cleared on non-resumable
+    /// invalidation (op 9 with `d=false`, close 4009).
+    pub session_id: AsyncMutex<Option<String>>,
+    /// Sequence number (`s` field) of the last gateway event received;
+    /// replayed in RESUME frames so Discord can fill the event gap.
     pub last_seq: AtomicU64,
+    /// `true` once the current session is authenticated (READY/RESUMED).
+    /// Guards which presence sends actually reach the gateway and whether a
+    /// reconnect may attempt a RESUME.
     pub ready: AtomicBool,
-    pub resume_url: Mutex<Option<String>>,
-    pub user_name: Mutex<Option<String>>,
+    /// Resume endpoint returned by READY (`resume_gateway_url`); preferred
+    /// over `GATEWAY_URL` on reconnections so the session lands back on the
+    /// same Discord infrastructure.
+    pub resume_url: AsyncMutex<Option<String>>,
+    /// Display name of the authenticated user (best-effort: populated from
+    /// READY and refreshed on USER_UPDATE; exposed via
+    /// `DiscordRpcClient::user_name()`).
+    pub user_name: AsyncMutex<Option<String>>,
 
+    /// The last presence payload sent on this gateway. Re-sent after a fresh
+    /// IDENTIFY: a new Discord session starts with no presence, so a mid-run
+    /// reconnect (close 1000, op 9, ...) would otherwise leave the profile
+    /// blank until the application sends a new activity. On re-push, a missing
+    /// `timestamps.start` is filled from `activity_started_at` (verbatim
+    /// otherwise).
+    last_presence: Mutex<Option<String>>,
+
+    /// Unix time (ms) at which the currently displayed activity was first
+    /// sent on the gateway. On reconnection, re-pushed activities are stamped
+    /// with it so Discord's elapsed-time display keeps counting from the
+    /// original start instead of restarting from zero.
+    activity_started_at: Mutex<Option<i64>>,
+
+    /// Set to `true` once the current session reached READY/RESUMED. Lets the
+    /// gateway loop reset its reconnect counter: it counts consecutive
+    /// failures, not failures over the client's lifetime.
+    session_established: AtomicBool,
+
+    /// Sender used by `request_stop()`: closing this watch channel tells the
+    /// gateway loop to exit after `stop_activity()`.
     stop_tx: watch::Sender<bool>,
+    /// Receiver half of the stop signal, cloned into each session's
+    /// `tokio::select!` so it can abort mid-session.
     pub(crate) stop_rx: watch::Receiver<bool>,
 
+    /// Broadcast channel carrying outgoing presence payloads (op 3) from the
+    /// client to the active session's WebSocket writer.
     pub presence_broadcast: broadcast::Sender<String>,
+    /// Heartbeat interval (ms) advertised by the HELLO frame; defaults to
+    /// Discord's typical 41 250 ms until HELLO is received.
     pub heartbeat_interval_ms: AtomicU64,
 
     /// Optional per-client log tag, prefixed onto every log line the gateway
@@ -43,11 +91,14 @@ impl GatewayState {
         Arc::new(Self {
             status_tx,
             status_rx,
-            session_id: Mutex::new(None),
+            session_id: AsyncMutex::new(None),
             last_seq: AtomicU64::new(0),
             ready: AtomicBool::new(false),
-            resume_url: Mutex::new(None),
-            user_name: Mutex::new(None),
+            resume_url: AsyncMutex::new(None),
+            user_name: AsyncMutex::new(None),
+            last_presence: Mutex::new(None),
+            activity_started_at: Mutex::new(None),
+            session_established: AtomicBool::new(false),
             stop_tx,
             stop_rx,
             presence_broadcast: presence_tx,
@@ -59,6 +110,32 @@ impl GatewayState {
     /// The optional tag applied to this client's logs, if any.
     pub fn log_tag(&self) -> Option<&str> {
         self.log_tag.as_deref()
+    }
+
+    /// Store the last presence payload sent on this gateway.
+    pub fn clone_last_presence(&self) -> Option<String> {
+        self.last_presence.lock().unwrap().clone()
+    }
+
+    /// Stamp / clear the start time of the displayed activity (Unix ms).
+    pub fn set_activity_started_at(&self, start: Option<i64>) {
+        *self.activity_started_at.lock().unwrap() = start;
+    }
+
+    /// Start time of the displayed activity, if one was sent (Unix ms).
+    pub fn activity_started_at(&self) -> Option<i64> {
+        *self.activity_started_at.lock().unwrap()
+    }
+
+    /// Mark the current session as established (READY or RESUMED received).
+    pub fn mark_session_established(&self) {
+        self.session_established.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the session that just ended had reached READY/RESUMED.
+    /// Resets the flag (to be called once, from the gateway loop).
+    pub fn take_session_established(&self) -> bool {
+        self.session_established.swap(false, Ordering::SeqCst)
     }
 
     pub fn set_sync(&self, status: ActivityStatus) {
@@ -78,6 +155,9 @@ impl GatewayState {
     }
 
     pub fn send_presence(&self, payload: String) {
+        // Remember the exact payload so it can be re-sent verbatim after a
+        // fresh IDENTIFY (see `handle_ws_message` / `Event::Ready`).
+        *self.last_presence.lock().unwrap() = Some(payload.clone());
         let _ = self.presence_broadcast.send(payload);
     }
 }
