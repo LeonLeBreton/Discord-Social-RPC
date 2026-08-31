@@ -5,6 +5,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use futures_util::stream::{SplitSink, SplitStream, StreamExt};
 use futures_util::SinkExt;
@@ -96,6 +97,11 @@ async fn run_session(
     };
 
     state.set_async(ActivityStatus::Disconnected);
+    // Do not establish a brand-new Discord session if a stop was requested
+    // while connecting: it would be torn down right after IDENTIFY anyway.
+    if state.is_stopped() {
+        return SessionResult::Stop;
+    }
     let (mut write, mut read) = ws.split();
 
     let hb_interval = match wait_for_hello(&mut read, state).await {
@@ -121,7 +127,33 @@ async fn run_session(
     loop {
         tokio::select! {
             _stop = stop_rx.changed() => {
-                if *stop_rx.borrow() { return SessionResult::Stop; }
+                if *stop_rx.borrow() {
+                    // Flush everything queued before the stop, then close the WebSocket
+                    // gracefully so Discord invalidates the session (and its presence).
+                    let mut flushed = 0usize;
+                    while let Ok(pending) = presence_rx.try_recv() {
+                        flushed += 1;
+                        if write.send(Message::Text(pending.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    if flushed > 0 {
+                        info!(
+                            "{}",
+                            tagged(
+                                state.log_tag(),
+                                &format!("gateway: flushed {flushed} queued presence payload(s) before close")
+                            )
+                        );
+                    }
+                    let _ = write
+                        .send(Message::Close(Some(CloseFrame {
+                            code: CloseCode::Normal,
+                            reason: "client stop".into(),
+                        })))
+                        .await;
+                    return SessionResult::Stop;
+                }
             }
             _tick = heartbeat.tick() => {
                 if let Err(r) = send_heartbeat(&mut write, state, &mut missed_acks).await {
