@@ -50,10 +50,20 @@ impl DiscordRpcClient {
         self.state.log_tag()
     }
 
+    /// The Discord application ID stamped onto every activity, so clients can
+    /// fetch `metadata.button_urls` and make the presence buttons clickable.
+    fn application_id(&self) -> Option<&str> {
+        Some(self.app_id.as_str()).filter(|id| !id.is_empty())
+    }
+
     /// Build and send a presence update for a resolved activity (no re-resolution).
     fn send_activity_inner(&self, activity: &Activity) {
-        let presence_json =
-            build_presence_update(PresenceStatus::Online, std::slice::from_ref(activity));
+        let presence_json = build_presence_update(
+            PresenceStatus::Online,
+            std::slice::from_ref(activity),
+            self.application_id(),
+            self.log_tag(),
+        );
         let payload = presence_json.to_string();
 
         // Remember when this activity content first went out on the gateway,
@@ -68,13 +78,15 @@ impl DiscordRpcClient {
 
     /// Check if an activity is "empty" (no meaningful content).
     /// An empty activity has no name (or default name), no state, no details,
-    /// no assets, and no timestamps.
+    /// no assets, no timestamps, and no buttons.
     const fn is_activity_empty(activity: &Activity) -> bool {
         activity.name.is_empty()
             && activity.state.is_none()
             && activity.details.is_none()
             && activity.assets.is_none()
             && activity.timestamps.is_none()
+            && activity.top_button.is_none()
+            && activity.bottom_button.is_none()
     }
 
     /// Clear the current activity by sending an empty presence update.
@@ -91,7 +103,12 @@ impl DiscordRpcClient {
         self.state.set_activity_started_at(None);
 
         if self.state.ready.load(Ordering::SeqCst) {
-            let clear_presence = build_presence_update(PresenceStatus::Online, &[]);
+            let clear_presence = build_presence_update(
+                PresenceStatus::Online,
+                &[],
+                self.application_id(),
+                tag,
+            );
             self.state.send_presence(clear_presence.to_string());
         }
     }
@@ -262,6 +279,7 @@ impl DiscordRpcClient {
     pub fn set_token(&self, new_token: &str) {
         let mut token = self.token.lock().unwrap();
         *token = new_token.to_string();
+        drop(token);
         info!("{}", tagged(self.log_tag(), "client: token updated"));
     }
 
@@ -282,7 +300,8 @@ impl DiscordRpcClient {
         info!("{}", tagged(tag, "client: stopping activity"));
 
         // Send empty presence to clear activity
-        let clear_presence = build_presence_update(PresenceStatus::Online, &[]);
+        let clear_presence =
+            build_presence_update(PresenceStatus::Online, &[], self.application_id(), tag);
         let payload = clear_presence.to_string();
         self.state.send_presence(payload);
 
@@ -314,8 +333,7 @@ impl DiscordRpcClient {
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Resolve a single image field if it represents an external URL.

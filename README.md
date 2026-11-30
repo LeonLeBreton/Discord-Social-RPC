@@ -8,13 +8,14 @@ This library provides a **synchronous API**. It handles the entire Discord Gatew
 
 ## Features
 
-- **Synchronous API** — uses an internal Tokio runtime, no `async` in your code.
-- **Rich Presence builder** — configure activities, assets, timestamps, and presence status with a clean builder pattern.
-- **External image resolution** — automatically uploads external image URLs to Discord via the external assets API, with built-in caching.
-- **Full lifecycle management** — connect, update, and disconnect from Discord Gateway seamlessly.
-- **OAuth2 token validation** — format validation before connecting.
-- **Comprehensive error handling** — typed errors covering network, WebSocket, Gateway protocol, token issues, and more.
-- **Admin interface** — refresh user OAuth2 tokens and exchange authorization codes using your Discord client credentials.
+- **Synchronous API**: uses an internal Tokio runtime, no `async` in your code.
+- **Rich Presence builder**: configure activities, assets, timestamps, and presence status with a clean builder pattern.
+- **Activity buttons**: add a top and a bottom clickable link (label + URL) under the activity card.
+- **External image resolution**: automatically uploads external image URLs to Discord via the external assets API, with built-in caching.
+- **Full lifecycle management**: connect, update, and disconnect from Discord Gateway seamlessly.
+- **OAuth2 token validation**: format validation before connecting.
+- **Comprehensive error handling**: typed errors covering network, WebSocket, Gateway protocol, token issues, and more.
+- **Admin interface**: refresh user OAuth2 tokens and exchange authorization codes using your Discord client credentials.
 
 ---
 
@@ -32,16 +33,16 @@ Add the following to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-discord_social_rpc = "0.1.0"
+discord_social_rpc = "0.2.4"
 ```
 
 ---
 
-## Quick Start — Rich Presence
+## Quick Start: Rich Presence
 
 ```rust,no_run
 use discord_social_rpc::{
-    DiscordSocialRpc, Activity, ActivityType, Assets, PresenceStatus,
+    DiscordSocialRpc, Activity, ActivityType, Assets, Button, PresenceStatus,
 };
 
 // 1. Create the entry point with your Discord Application ID
@@ -61,7 +62,8 @@ rpc.set_activity(
             Assets::new()
                 .set_large_image("https://example.com/banner.png")
                 .set_large_text("My Game Banner"),
-        ),
+        )
+        .set_top_button(Button::new("Website", "https://example.com")),
 )
 .unwrap();
 
@@ -82,7 +84,7 @@ rpc.stop_activity().unwrap();
 
 ---
 
-## Admin — Token Refresh & Code Exchange
+## Admin: Token Refresh & Code Exchange
 
 ```rust,no_run
 use discord_social_rpc::DiscordSocialRpcAdmin;
@@ -119,7 +121,7 @@ let client = DiscordSocialRpc::new("your_app_id")?;
 | `new(app_id)` | Create a new instance with the given Discord Application ID. |
 | `new_custom_cached(app_id, cache_capacity, cache_evict_batch)` | Create a new instance with a custom external assets cache size and eviction batch. |
 | `create_new_client(oauth2_token)` | Validate the token format and create a `DiscordRpcClient`. Does **not** connect yet. |
-| `create_new_client_with_tag(oauth2_token, log_tag)` | Same as above, but prefixes every log line this client emits (gateway task, external-assets resolution, `set_activity`, …) with `[<tag>] ` so interleaved clients can be told apart in a shared log stream. `log_tag` is an opaque string — pass `None` for untagged, identical-to-default behavior. |
+| `create_new_client_with_tag(oauth2_token, log_tag)` | Same as above, but prefixes every log line this client emits (gateway task, external-assets resolution, `set_activity`, …) with `[<tag>] ` so interleaved clients can be told apart in a shared log stream. `log_tag` is an opaque string: pass `None` for untagged, identical-to-default behavior. |
 
 ### `DiscordSocialRpcAdmin`
 
@@ -133,8 +135,8 @@ let admin = DiscordSocialRpcAdmin::new("your_client_id", "your_client_secret")?;
 |--------|-------------|
 | `new(client_id, client_secret)` | Create a new admin instance with the given Discord client ID and client secret. Also creates the internal `DiscordSocialRpc`. |
 | `new_custom_cached(client_id, client_secret, cache_capacity, cache_evict_batch)` | Same as `new()` but with a custom external assets cache size and eviction batch. |
-| `refresh_user_token(refresh_token)` | Refresh a user's OAuth2 access token using the refresh token. Returns a `TokenRefreshResponse`. Synchronous — uses the internal runtime. |
-| `exchange_code(code, redirect_uri)` | Exchange an OAuth2 authorization code for access and refresh tokens. Returns a `CodeExchangeResponse`. Synchronous — uses the internal runtime. |
+| `refresh_user_token(refresh_token)` | Refresh a user's OAuth2 access token using the refresh token. Returns a `TokenRefreshResponse`. Synchronous: uses the internal runtime. |
+| `exchange_code(code, redirect_uri)` | Exchange an OAuth2 authorization code for access and refresh tokens. Returns a `CodeExchangeResponse`. Synchronous: uses the internal runtime. |
 | `rpc()` | Return a reference to the underlying `DiscordSocialRpc` for creating clients, setting activities, etc. |
 
 ### `TokenRefreshResponse`
@@ -167,7 +169,7 @@ let rpc = client.create_new_client("your_oauth2_token")?;
 
 | Method | Description |
 |--------|-------------|
-| `set_activity(activity)` | Configure the activity. If connected, sends immediately via Gateway. Otherwise stores it until `start_activity()`. **If the activity is empty** (`Activity::new()` / `Activity::default()`), the current activity is cleared — nothing is displayed but the client stays connected. |
+| `set_activity(activity)` | Configure the activity. If connected, sends immediately via Gateway. Otherwise stores it until `start_activity()`. **If the activity is empty** (`Activity::new()` / `Activity::default()`), the current activity is cleared: nothing is displayed but the client stays connected. |
 | `start_activity()` | Connect to Discord Gateway, authenticate, and start displaying the activity. Blocks until READY or error. |
 | `stop_activity()` | Clear the activity, disconnect from Gateway, and reset internal state. |
 | `activity_status()` | Get the current connection status (`ActivityStatus`). |
@@ -179,23 +181,44 @@ A Discord Rich Presence activity, built using the builder pattern.
 
 ```rust,no_run
 let activity = Activity::new()
-    .name("My App")
-    .state("Doing something")
-    .details("In the menu")
-    .activity_type(ActivityType::Playing)
-    .assets(Assets::new().large_image("https://example.com/banner.png"))
-    .timestamps(Timestamps::new().start(1234567890000));
+    .set_name("My App")
+    .set_state("Doing something")
+    .set_details("In the menu")
+    .set_activity_type(ActivityType::Playing)
+    .set_assets(Assets::new().set_large_image("https://example.com/banner.png"))
+    .set_top_button(Button::new("Website", "https://example.com"))
+    .set_bottom_button(Button::new("Source", "https://github.com/example/repo"))
+    .set_timestamps(Timestamps::new().set_start(1234567890000));
 ```
 
 | Method | Description |
 |--------|-------------|
 | `new()` | Create a new empty activity. |
-| `name(name)` | Set the activity name (top line on Discord). Default: `"Playing Discord Social RPC"`. |
-| `state(state)` | Set the state string (second line). |
-| `details(details)` | Set the details string (first line below the name). |
-| `activity_type(t)` | Set the activity type. |
-| `assets(assets)` | Set activity images. |
-| `timestamps(ts)` | Set start/end timestamps. |
+| `set_name(name)` | Set the activity name (top line on Discord). Default: `"Playing Discord Social RPC"`. |
+| `set_state(state)` | Set the state string (second line). |
+| `set_details(details)` | Set the details string (first line below the name). |
+| `set_activity_type(t)` | Set the activity type. |
+| `set_assets(assets)` | Set activity images. |
+| `set_timestamps(ts)` | Set start/end timestamps. |
+| `set_top_button(button)` | Set the top button (first link shown under the activity card). |
+| `set_bottom_button(button)` | Set the bottom button (second link shown under the activity card). |
+| `top_button()` | Get the top button, if any. |
+| `bottom_button()` | Get the bottom button, if any. |
+
+### `Button`
+
+A clickable link shown under the activity card. An activity displays at most two buttons, set with `set_top_button` and `set_bottom_button`; buttons without a label or a URL are skipped when the presence is sent.
+
+```rust,no_run
+let button = Button::new("Website", "https://example.com");
+```
+
+| Method | Description |
+|--------|-------------|
+| `new(label, url)` | Create a button. Both values must be non-empty to be displayed. |
+| `label()` | Text displayed on the button. |
+| `url()` | URL opened when the button is clicked. |
+| `is_valid()` | Whether the button has both a label and a URL. |
 
 ### `ActivityType`
 
@@ -210,8 +233,8 @@ let activity = Activity::new()
 
 Images for the activity. Images can be:
 
-- **External URL** — pass a full URL like `https://example.com/banner.png`. The library automatically resolves it to an `mp:external/{hash}` path via Discord's external assets API.
-- **Already resolved** — if you already have an `mp:external/{hash}` path (from a previous resolution), you can pass it directly to reuse it without an API call.
+- **External URL**: pass a full URL like `https://example.com/banner.png`. The library automatically resolves it to an `mp:external/{hash}` path via Discord's external assets API.
+- **Already resolved**: if you already have an `mp:external/{hash}` path (from a previous resolution), you can pass it directly to reuse it without an API call.
 
 ```rust,no_run
 let assets = Assets::new()
@@ -284,11 +307,11 @@ When you pass an image URL (not starting with `mp:`) to `Assets::large_image()` 
 
 The cache is shared across all clients created from the same `DiscordSocialRpc` instance, so resolving an image once benefits all users. You can configure the cache size and eviction batch with `new_custom_cached()`.
 
-This happens automatically during `set_activity()` and `start_activity()` — no manual steps required.
+This happens automatically during `set_activity()` and `start_activity()`: no manual steps required.
 
 ---
 
-## Complete Example — Rich Presence
+## Complete Example: Rich Presence
 
 ```rust,no_run
 use std::{thread, time::Duration};
@@ -341,7 +364,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ---
 
-## Complete Example — Admin
+## Complete Example: Admin
 
 ```rust,no_run
 use discord_social_rpc::DiscordSocialRpcAdmin;
@@ -397,7 +420,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 3. **`exchange_code()`** sends a `POST /api/v10/oauth2/token` request with `grant_type=authorization_code` to Discord's OAuth2 API and returns an access token and a refresh token.
 4. **`rpc()`** returns a reference to the underlying `DiscordSocialRpc`, allowing you to create RPC clients from freshly obtained access tokens.
 
-All admin methods are synchronous — they use the same internal Tokio runtime as the rest of the library.
+All admin methods are synchronous: they use the same internal Tokio runtime as the rest of the library.
 
 ---
 

@@ -129,18 +129,72 @@ impl Assets {
     }
 }
 
+/// A clickable button displayed under an activity card.
+///
+/// An activity has at most two buttons ([`Activity::set_top_button`] and
+/// [`Activity::set_bottom_button`]), and both `label` and `url` must be
+/// non-empty for the button to be sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Button {
+    pub(crate) label: String,
+    pub(crate) url: String,
+}
+
+impl Button {
+    /// Create a button with the given label and URL.
+    #[must_use]
+    pub fn new(label: &str, url: &str) -> Self {
+        Self {
+            label: label.to_string(),
+            url: url.to_string(),
+        }
+    }
+
+    /// Text displayed on the button.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// URL opened when the button is clicked.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    #[must_use]
+    pub fn set_label(mut self, label: &str) -> Self {
+        self.label = label.to_string();
+        self
+    }
+
+    #[must_use]
+    pub fn set_url(mut self, url: &str) -> Self {
+        self.url = url.to_string();
+        self
+    }
+
+    /// Whether this button has both a label and a URL.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        !self.label.is_empty() && !self.url.is_empty()
+    }
+}
+
 /// A Discord Rich Presence activity, built using the builder pattern.
 ///
 /// # Example
 ///
 /// ```no_run
-/// use discord_social_rpc::{Activity, ActivityType, Assets, Timestamps};
+/// use discord_social_rpc::{Activity, ActivityType, Assets, Button, Timestamps};
 ///
 /// let activity = Activity::new()
 ///     .set_state("Playing Rust")
 ///     .set_details("Building a library")
 ///     .set_activity_type(ActivityType::Listening)
 ///     .set_assets(Assets::new().set_large_image("https://example.com/rust_logo.png"))
+///     .set_top_button(Button::new("Website", "https://example.com"))
+///     .set_bottom_button(Button::new("Source", "https://github.com/example/repo"))
 ///     .set_timestamps(Timestamps::new().set_start(1234567890000));
 /// ```
 #[derive(Debug, Clone, Default)]
@@ -151,6 +205,8 @@ pub struct Activity {
     pub(crate) details: Option<String>,
     pub(crate) assets: Option<Assets>,
     pub(crate) timestamps: Option<Timestamps>,
+    pub(crate) top_button: Option<Button>,
+    pub(crate) bottom_button: Option<Button>,
 }
 
 impl Activity {
@@ -200,6 +256,24 @@ impl Activity {
         self.timestamps = Some(ts);
         self
     }
+
+    /// Set the top button, displayed first under the activity card.
+    ///
+    /// A button without a label or a URL is skipped when the presence is sent.
+    #[must_use]
+    pub fn set_top_button(mut self, button: Button) -> Self {
+        self.top_button = Some(button);
+        self
+    }
+
+    /// Set the bottom button, displayed second under the activity card.
+    ///
+    /// A button without a label or a URL is skipped when the presence is sent.
+    #[must_use]
+    pub fn set_bottom_button(mut self, button: Button) -> Self {
+        self.bottom_button = Some(button);
+        self
+    }
     
     #[must_use]
     pub fn name(&self) -> &str {
@@ -229,5 +303,15 @@ impl Activity {
     #[must_use]
     pub fn timestamps(&self) -> Timestamps {
         self.timestamps.unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn top_button(&self) -> Button {
+        self.top_button.clone().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn bottom_button(&self) -> Button {
+        self.bottom_button.clone().unwrap_or_default()
     }
 }

@@ -1,5 +1,7 @@
 use serde::Serialize;
+use log::warn;
 use crate::activity::Activity;
+use crate::log::tagged;
 use crate::presence::PresenceStatus;
 
 // --- Internal payload types ---
@@ -18,6 +20,8 @@ pub struct ActivityPayload {
     #[serde(rename = "type")]
     pub activity_type: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub application_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
@@ -25,6 +29,20 @@ pub struct ActivityPayload {
     pub timestamps: Option<TimestampPayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assets: Option<AssetsPayload>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<MetadataPayload>,
+}
+
+/// Discord keeps the button URLs out of `buttons` (which only carries the
+/// labels) and expects them, aligned by index, in `metadata.button_urls`.
+///
+/// Sending `buttons` as `[{label, url}]` objects instead makes Discord drop
+/// the whole activity, so the presence never shows up.
+#[derive(Serialize)]
+pub struct MetadataPayload {
+    pub button_urls: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -53,12 +71,17 @@ pub struct AssetsPayload {
 pub fn build_presence_update(
     status: PresenceStatus,
     activities: &[Activity],
+    application_id: Option<&str>,
+    log_tag: Option<&str>,
 ) -> serde_json::Value {
     serde_json::json!({
         "op": 3,
         "d": PresenceUpdatePayload {
             since: 0,
-            activities: activities.iter().map(activity_to_payload).collect(),
+            activities: activities
+                .iter()
+                .map(|activity| activity_to_payload(activity, application_id, log_tag))
+                .collect(),
             status: status.as_str().to_string(),
             afk: false,
         }
@@ -115,7 +138,11 @@ fn ensure_bearer(token: &str) -> String {
     }
 }
 
-fn activity_to_payload(activity: &Activity) -> ActivityPayload {
+fn activity_to_payload(
+    activity: &Activity,
+    application_id: Option<&str>,
+    log_tag: Option<&str>,
+) -> ActivityPayload {
     let name = if activity.name.is_empty() {
         match activity.activity_type() {
             crate::ActivityType::Playing => "Playing",
@@ -128,9 +155,31 @@ fn activity_to_payload(activity: &Activity) -> ActivityPayload {
         activity.name.clone()
     };
 
+    let mut buttons = Vec::new();
+    let mut button_urls = Vec::new();
+    for button in [
+        activity.top_button.as_ref(),
+        activity.bottom_button.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !button.is_valid() {
+            warn!(
+                "{}",
+                tagged(log_tag, "activity: skipping a button without a label or URL")
+            );
+            continue;
+        }
+        buttons.push(button.label.clone());
+        button_urls.push(button.url.clone());
+    }
+    let metadata = (!button_urls.is_empty()).then_some(MetadataPayload { button_urls });
+
     ActivityPayload {
         name,
         activity_type: activity.activity_type().code(),
+        application_id: application_id.map(str::to_string),
         state: activity.state.clone(),
         details: activity.details.clone(),
         timestamps: activity.timestamps.as_ref().map(|ts| TimestampPayload {
@@ -143,6 +192,8 @@ fn activity_to_payload(activity: &Activity) -> ActivityPayload {
             small_image: a.small_image.clone(),
             small_text: a.small_text.clone(),
         }),
+        buttons,
+        metadata,
     }
 }
 
@@ -153,7 +204,7 @@ fn activity_to_payload(activity: &Activity) -> ActivityPayload {
 /// Returns `None` when the payload must be sent verbatim instead: it could
 /// not be parsed, carries no activity, or already has a start timestamp (the
 /// application-provided value always wins).
-pub(crate) fn inject_presence_start(payload: &str, start_ms: i64) -> Option<String> {
+pub fn inject_presence_start(payload: &str, start_ms: i64) -> Option<String> {
     let mut value: serde_json::Value = serde_json::from_str(payload).ok()?;
     let activity = value
         .get_mut("d")?

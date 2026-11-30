@@ -59,7 +59,7 @@ pub mod utils;
 
 pub(crate) mod gateway;
 
-pub use activity::{Activity, ActivityType, Assets, Timestamps};
+pub use activity::{Activity, ActivityType, Assets, Button, Timestamps};
 pub use client::DiscordRpcClient;
 pub use discord_social_rpc::{DiscordSocialRpc, DiscordSocialRpcAdmin};
 pub use error::Error;
